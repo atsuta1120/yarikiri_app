@@ -111,3 +111,12 @@ class ObjectiveReaction(models.Model):
 
     class Meta:
         unique_together = ('objective', 'client_id', 'reaction_type')
+
+
+class ObjectiveView(models.Model):
+    objective = models.ForeignKey(Objective, on_delete=models.CASCADE, related_name='views')
+    client_id = models.CharField(max_length=36, db_index=True)
+    viewed_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = ('objective', 'client_id')

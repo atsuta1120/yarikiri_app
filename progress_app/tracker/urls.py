@@ -18,6 +18,11 @@ urlpatterns = [
     path("api/goals/<int:goal_id>/", api_views.goal_detail, name="api_goal_detail"),
     path("api/goals/<int:goal_id>/toggle/", api_views.toggle_goal, name="api_toggle_goal"),
     path("api/timeline/<str:tag>/", api_views.timeline_api, name="api_timeline"),
+    path(
+        "api/timeline/<str:tag>/objectives/",
+        api_views.timeline_objectives_api,
+        name="api_timeline_objectives",
+    ),
     path("api/react/<int:goal_id>/<str:reaction_type>/", api_views.react_goal_api, name="api_react_goal"),
     path("api/history/", api_views.history_api, name="api_history"),
     path("api/tags/", api_views.tag_choices_api, name="api_tags"),

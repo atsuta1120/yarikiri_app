@@ -135,8 +135,23 @@ class ObjectiveApiTests(TestCase):
         res = self.client.post(f"/api/objectives/{objective['id']}/react/fire/", secure=True).json()
         self.assertEqual(res, {"reacted": True, "count": 1})
 
-    def test_timeline_includes_objectives_before_deadline(self):
+    def test_timeline_objectives_before_deadline(self):
         self._create(title="期限内")
         Objective.objects.create(client_id=OTHER_ID, title="期限切れ", level="long", tag="学習", deadline="2026-11-01")
-        data = self.client.get("/api/timeline/学習/", secure=True).json()
+        data = self.client.get("/api/timeline/学習/objectives/", secure=True).json()
         self.assertEqual([o["title"] for o in data["objectives"]], ["期限内"])
+        # 日々の目標のタイムラインには含めない（別画面）
+        self.assertNotIn("objectives", self.client.get("/api/timeline/学習/", secure=True).json())
+
+    def test_view_count_counts_others_once(self):
+        mine = self._create().json()
+        # 自分で開いても数えない
+        self.client.get("/api/timeline/学習/objectives/", secure=True)
+        self.client.cookies[CLIENT_ID_COOKIE] = OTHER_ID
+        self.client.get("/api/timeline/学習/objectives/", secure=True)
+        data = self.client.get("/api/timeline/学習/objectives/", secure=True).json()
+        self.assertEqual([o["view_count"] for o in data["objectives"] if o["id"] == mine["id"]], [1])
+        # 日々の目標のタイムラインを開いただけでは数えない
+        self.client.cookies[CLIENT_ID_COOKIE] = "44444444-4444-4444-4444-444444444444"
+        self.client.get("/api/timeline/学習/", secure=True)
+        self.assertEqual(Objective.objects.get(id=mine["id"]).views.count(), 1)

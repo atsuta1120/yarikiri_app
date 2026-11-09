@@ -5,7 +5,7 @@ from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 
-from .models import ClientSetting, Goal, GoalView, Objective, ObjectiveReaction, Reaction
+from .models import ClientSetting, Goal, GoalView, Objective, ObjectiveReaction, ObjectiveView, Reaction
 from .utils import CLIENT_ID_COOKIE, get_client_id, get_reset_hour, get_today
 
 _VALID_TAGS = {choice[0] for choice in Goal.TAG_CHOICES}
@@ -217,11 +217,6 @@ def timeline_api(request, tag):
         "tag": tag,
         "today_str": f"{today.year}年{today.month}月{today.day}日（{_WEEKDAY_JA[today.weekday()]}）",
         "goals": [_goal_to_dict(g, client_id) for g in goal_list],
-        # 期限が来ていない中期・長期の目標（達成済みも含む）
-        "objectives": [
-            _objective_to_dict(o, client_id, today)
-            for o in Objective.objects.filter(tag=tag, deadline__gte=today).order_by("deadline", "-created_at")
-        ],
     }
     response = JsonResponse(data)
     return _attach_cookie(response, client_id, is_new)
@@ -329,6 +324,7 @@ def _objective_to_dict(objective, client_id, today):
         "daily_total": daily.count(),
         "daily_done": daily.filter(is_done=True).count(),
         "reaction_counts": _reaction_counts(objective, client_id),
+        "view_count": objective.views.count(),
         "is_mine": objective.client_id == client_id,
     }
 
@@ -461,4 +457,29 @@ def react_objective_api(request, objective_id, reaction_type):
         reaction.delete()
     count = objective.reactions.filter(reaction_type=reaction_type).count()
     response = JsonResponse({"reacted": created, "count": count})
+    return _attach_cookie(response, client_id, is_new)
+
+
+@require_http_methods(["GET"])
+def timeline_objectives_api(request, tag):
+    """
+    タグ別タイムラインの中期・長期の目標（期限が来ていないもの。達成済みも含む）。
+    日々の目標とは別画面で開くため、閲覧数はこの API を呼んだときに記録する
+    """
+    client_id, is_new = get_client_id(request)
+    today = get_today(client_id)
+
+    if tag not in _VALID_TAGS:
+        return JsonResponse({"error": "Invalid tag"}, status=400)
+
+    objective_list = Objective.objects.filter(tag=tag, deadline__gte=today).order_by("deadline", "-created_at")
+    for objective in objective_list:
+        if objective.client_id != client_id:
+            ObjectiveView.objects.get_or_create(objective=objective, client_id=client_id)
+
+    data = {
+        "tag": tag,
+        "objectives": [_objective_to_dict(o, client_id, today) for o in objective_list],
+    }
+    response = JsonResponse(data)
     return _attach_cookie(response, client_id, is_new)
