@@ -22,4 +22,12 @@ urlpatterns = [
     path("api/history/", api_views.history_api, name="api_history"),
     path("api/tags/", api_views.tag_choices_api, name="api_tags"),
     path("api/settings/", api_views.settings_api, name="api_settings"),
+    path("api/objectives/", api_views.objectives, name="api_objectives"),
+    path("api/objectives/<int:objective_id>/", api_views.objective_detail, name="api_objective_detail"),
+    path("api/objectives/<int:objective_id>/toggle/", api_views.toggle_objective, name="api_toggle_objective"),
+    path(
+        "api/objectives/<int:objective_id>/react/<str:reaction_type>/",
+        api_views.react_objective_api,
+        name="api_react_objective",
+    ),
 ]

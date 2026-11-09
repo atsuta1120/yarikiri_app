@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 
 from django.test import TestCase
 
-from .models import ClientSetting, Goal
+from .models import ClientSetting, Goal, Objective
 from .utils import CLIENT_ID_COOKIE, get_today
 
 JST = ZoneInfo("Asia/Tokyo")
@@ -54,3 +54,89 @@ class SettingsApiTests(TestCase):
             data = self.client.get("/api/goals/", secure=True).json()
         self.assertEqual(data["today"], "2026-11-01")
         self.assertEqual([g["title"] for g in data["goals"]], ["前日の目標"])
+
+
+OTHER_ID = "22222222-2222-2222-2222-222222222222"
+
+
+class ObjectiveApiTests(TestCase):
+    def setUp(self):
+        self.client.cookies[CLIENT_ID_COOKIE] = CLIENT_ID
+        self.now = patch("django.utils.timezone.now", return_value=_jst(2026, 11, 9, 12, 0))
+        self.now.start()
+        self.addCleanup(self.now.stop)
+
+    def _send(self, method, url, body):
+        return getattr(self.client, method)(url, json.dumps(body), content_type="application/json", secure=True)
+
+    def _create(self, **overrides):
+        body = {"title": "TOEIC 800点", "level": "long", "deadline": "2027-03-31", "tag": "学習"}
+        body.update(overrides)
+        return self._send("post", "/api/objectives/", body)
+
+    def test_create_and_list(self):
+        long_goal = self._create().json()
+        self.assertEqual(long_goal["days_left"], 142)
+        mid = self._create(title="単語帳1冊", level="mid", deadline="2026-12-31", parent_id=long_goal["id"]).json()
+        self.assertEqual(mid["parent_id"], long_goal["id"])
+
+        data = self.client.get("/api/objectives/", secure=True).json()
+        # 期限が近い順
+        self.assertEqual([o["title"] for o in data["objectives"]], ["単語帳1冊", "TOEIC 800点"])
+
+    def test_rejects_invalid_values(self):
+        self.assertEqual(self._create(title=" ").status_code, 400)
+        self.assertEqual(self._create(level="short").status_code, 400)
+        self.assertEqual(self._create(deadline="2026-11-08").status_code, 400)
+        self.assertEqual(self._create(deadline="あした").status_code, 400)
+
+    def test_parent_must_be_own_long_objective(self):
+        mine_mid = self._create(level="mid").json()
+        others = Objective.objects.create(client_id=OTHER_ID, title="他人", level="long", deadline="2027-01-01")
+        self.assertEqual(self._create(level="mid", parent_id=mine_mid["id"]).status_code, 400)
+        self.assertEqual(self._create(level="mid", parent_id=others.id).status_code, 400)
+        long_goal = self._create().json()
+        self.assertEqual(self._create(level="long", parent_id=long_goal["id"]).status_code, 400)
+
+    def test_daily_goal_links_to_objective_and_counts(self):
+        mid = self._create(level="mid").json()
+        goal = self._send("post", "/api/goals/", {"title": "単語50個", "difficulty": "small", "objective_id": mid["id"]}).json()
+        self.assertEqual(goal["objective_title"], "TOEIC 800点")
+        self.client.post(f"/api/goals/{goal['id']}/toggle/", secure=True)
+
+        objective = self.client.get("/api/objectives/", secure=True).json()["objectives"][0]
+        self.assertEqual((objective["daily_total"], objective["daily_done"]), (1, 1))
+
+    def test_old_app_put_keeps_link(self):
+        mid = self._create(level="mid").json()
+        goal = self._send("post", "/api/goals/", {"title": "単語", "difficulty": "small", "objective_id": mid["id"]}).json()
+        # 1.1 以前のアプリは objective_id を送らない
+        self._send("put", f"/api/goals/{goal['id']}/", {"title": "単語100個", "difficulty": "small", "tag": "学習"})
+        self.assertEqual(Goal.objects.get(id=goal["id"]).objective_id, mid["id"])
+        self._send("put", f"/api/goals/{goal['id']}/", {"title": "単語", "difficulty": "small", "objective_id": None})
+        self.assertIsNone(Goal.objects.get(id=goal["id"]).objective_id)
+
+    def test_cannot_link_others_objective(self):
+        others = Objective.objects.create(client_id=OTHER_ID, title="他人", level="mid", deadline="2027-01-01")
+        res = self._send("post", "/api/goals/", {"title": "x", "difficulty": "small", "objective_id": others.id})
+        self.assertEqual(res.status_code, 400)
+
+    def test_delete_keeps_children(self):
+        long_goal = self._create().json()
+        mid = self._create(level="mid", parent_id=long_goal["id"]).json()
+        self.assertEqual(self.client.delete(f"/api/objectives/{long_goal['id']}/", secure=True).status_code, 200)
+        self.assertIsNone(Objective.objects.get(id=mid["id"]).parent_id)
+
+    def test_toggle_and_react(self):
+        objective = self._create().json()
+        self.assertTrue(self.client.post(f"/api/objectives/{objective['id']}/toggle/", secure=True).json()["is_done"])
+        self.client.cookies[CLIENT_ID_COOKIE] = OTHER_ID
+        self.assertEqual(self.client.post(f"/api/objectives/{objective['id']}/toggle/", secure=True).status_code, 404)
+        res = self.client.post(f"/api/objectives/{objective['id']}/react/fire/", secure=True).json()
+        self.assertEqual(res, {"reacted": True, "count": 1})
+
+    def test_timeline_includes_objectives_before_deadline(self):
+        self._create(title="期限内")
+        Objective.objects.create(client_id=OTHER_ID, title="期限切れ", level="long", tag="学習", deadline="2026-11-01")
+        data = self.client.get("/api/timeline/学習/", secure=True).json()
+        self.assertEqual([o["title"] for o in data["objectives"]], ["期限内"])
